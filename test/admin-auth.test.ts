@@ -387,6 +387,11 @@ describe("Admin auth, key rotation, and dashboard verify", () => {
   it("returns QUOTA_EXCEEDED for a free-plan dashboard verify of a new hash", async () => {
     const email = `dash-free-${Date.now()}@example.com`;
     const created = await signup(email);
+    const { getFreeTrialAttestations } = await import("../src/attestation-quota.js");
+    const trialLimit = getFreeTrialAttestations();
+    if (trialLimit > 0) {
+      userStore.update(created.userId, { trialAttestationsUsed: trialLimit });
+    }
     const txHash = generateTestTxHash("FREE");
     const res = await request(port, "POST", "/api/v1/dashboard/verify", {
       cookie: created.cookie,

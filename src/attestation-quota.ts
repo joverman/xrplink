@@ -13,6 +13,40 @@ export const ATTESTATION_LIMITS: Record<Tier, number> = {
   pro: parseInt(process.env.ATTESTATION_LIMIT_PRO || "100", 10),
 };
 
+const DEFAULT_FREE_TRIAL_ATTESTATIONS = 3;
+
+/**
+ * Lifetime free-tier trial attestations per user account (not per key, not monthly).
+ * FREE_TRIAL_ATTESTATIONS default 3; 0 disables the trial.
+ */
+export function getFreeTrialAttestations(): number {
+  const raw = process.env.FREE_TRIAL_ATTESTATIONS;
+  if (raw === undefined || raw === "") return DEFAULT_FREE_TRIAL_ATTESTATIONS;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_FREE_TRIAL_ATTESTATIONS;
+  return parseInt(trimmed, 10);
+}
+
+export interface TrialStatus {
+  limit: number;
+  used: number;
+  remaining: number;
+}
+
+export function trialStatusForUser(user: {
+  tier: Tier;
+  trialAttestationsUsed?: number;
+}): TrialStatus | null {
+  if (user.tier !== "free") return null;
+  const limit = getFreeTrialAttestations();
+  const used = user.trialAttestationsUsed || 0;
+  return {
+    limit,
+    used,
+    remaining: Math.max(0, limit - used),
+  };
+}
+
 /**
  * Billing period information for quota calculation.
  */
@@ -163,6 +197,20 @@ export function buildQuotaExceededError(result: QuotaCheckResult): QuotaExceeded
     limit: result.limit,
     used: result.used,
     resetDate: result.resetDate,
+    upgradeUrl: "/pricing",
+  };
+}
+
+/** Quota error when a free account has used its lifetime trial. */
+export function buildTrialExceededError(opts: { used: number; limit: number }): QuotaExceededError {
+  const n = opts.limit;
+  return {
+    code: "QUOTA_EXCEEDED",
+    message: `Free trial used. Your account includes ${n} lifetime trial attestation${n === 1 ? "" : "s"} (this does not reset). ${upgradeHint("free")}`,
+    tier: "free",
+    limit: opts.limit,
+    used: opts.used,
+    resetDate: "never",
     upgradeUrl: "/pricing",
   };
 }

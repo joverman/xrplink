@@ -19,7 +19,12 @@ import {
 } from "./types.js";
 import { attestXrpPayment } from "./attest.js";
 import { userStore } from "./user-store.js";
-import { ATTESTATION_LIMITS } from "./attestation-quota.js";
+import {
+  ATTESTATION_LIMITS,
+  getFreeTrialAttestations,
+  trialStatusForUser,
+} from "./attestation-quota.js";
+import { resolvePublicReceiptAttestation } from "./demo-receipt.js";
 import { hashApiKey, toPublicApiKey } from "./api-keys.js";
 import { rotateUserApiKey } from "./key-rotation.js";
 import { fetchXrplTx, RIPPLE_EPOCH, FDC_XRP_PAYMENT_LUT_LIMIT_SECONDS, FDC_XRP_PAYMENT_LUT_LIMIT_DAYS } from "./xrpl-tx.js";
@@ -109,7 +114,11 @@ router.post(
     return res.status(400).json(formatError("AUTH_FAILED", { message: result.error || "Signup failed" }));
   }
   setSessionCookie(res, result.token!);
-  return res.status(201).json({ token: result.token, apiKey: result.apiKey });
+  return res.status(201).json({
+    token: result.token,
+    apiKey: result.apiKey,
+    trial: result.user ? trialStatusForUser(result.user) : null,
+  });
 });
 
 router.post(
@@ -139,7 +148,9 @@ router.get("/auth/session", (req: Request, res: Response) => {
   const user = requestUser(req);
   if (!user) return res.json({ user: null });
   setSessionCookie(res, issueSessionToken(user));
-  return res.json({ user: { id: user.id, email: user.email, tier: user.tier } });
+  return res.json({
+    user: { id: user.id, email: user.email, tier: user.tier, trial: trialStatusForUser(user) },
+  });
 });
 
 router.post(
@@ -172,9 +183,20 @@ router.get("/me", requireAuth, async (req: Request, res: Response) => {
   const allKeys = await store.listApiKeys();
   const ids = new Set(user.apiKeyIds);
   const keys = allKeys.filter((k) => ids.has(k.key) || ids.has(hashApiKey(k.key)));
+  const trial = trialStatusForUser(user);
   res.json({
-    user: { id: user.id, email: user.email, tier: user.tier, createdAt: user.createdAt, usageCount: keys.reduce((s, k) => s + k.usageCount, 0) },
-    apiKeys: keys.map((k) => toPublicApiKey(k)),
+    user: {
+      id: user.id,
+      email: user.email,
+      tier: user.tier,
+      createdAt: user.createdAt,
+      usageCount: keys.reduce((s, k) => s + k.usageCount, 0),
+      trial,
+    },
+    apiKeys: keys.map((k) => {
+      const pub = toPublicApiKey(k);
+      return trial ? { ...pub, trial } : pub;
+    }),
   });
 });
 
@@ -304,6 +326,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;b
 
 router.get("/signup", (req: Request, res: Response) => {
   if (requestUser(req)) return res.redirect("/dashboard");
+  const trialN = getFreeTrialAttestations();
+  const signupSubtitle =
+    trialN > 0
+      ? `Get a free API key and ${trialN} trial attestation${trialN === 1 ? "" : "s"}`
+      : "Get a free API key for receipt lookup";
   res.type("html").send(`<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>Sign Up — XRPLink</title><style>${AUTH_PAGE_STYLE}</style></head>
@@ -311,7 +338,7 @@ router.get("/signup", (req: Request, res: Response) => {
 <div class="card">
 <div class="logo">XRPL<span>ink</span></div>
 <h1>Create your account</h1>
-<p class="subtitle">Get a free API key for receipt lookup</p>
+<p class="subtitle">${signupSubtitle}</p>
 <div class="error" id="error"></div>
 <form id="signupForm" onsubmit="return handleSignup(event)">
 <div class="form-group"><label>Email</label><input type="email" id="email" required autocomplete="email" placeholder="you@example.com"></div>
@@ -760,7 +787,7 @@ Connect via Streamable HTTP transport (POST for requests, GET for SSE).
 
 | Tier | Price | Monthly Attestations |
 |------|-------|---------------------|
-| Free | $0 | 0 (lookup only) |
+| Free | $0 | ${getFreeTrialAttestations() > 0 ? `0 monthly + ${getFreeTrialAttestations()} lifetime trial` : "0 (lookup only)"} |
 | Paid | $29/mo | ${ATTESTATION_LIMITS.paid} |
 | Pro | $99/mo | ${ATTESTATION_LIMITS.pro} |
 
@@ -807,7 +834,7 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
         post: {
           tags: ["Attestation"],
           summary: "Verify an XRP payment",
-          description: "Submit a native XRP Payment hash for FDC attestation. Only Payments whose XRPL close time is within 14 days can be proven (IXRPPayment lutlimit). Subscription API keys inside quota are not charged extra (Paid: 20 mainnet attestations per billing period; Pro: 100). Failed prepares do not consume quota. Without a key or over quota, the server returns HTTP 402 with x402 payment requirements (RLUSD first, then XRP). Over-quota subscribers can upgrade or buy a single extra attestation. Retry with PAYMENT-SIGNATURE after paying. One payment authorizes exactly one attestation. Proof takes ~90-180 seconds.",
+          description: "Submit a native XRP Payment hash for FDC attestation. Only Payments whose XRPL close time is within 14 days can be proven (IXRPPayment lutlimit). Free accounts include a small lifetime trial (default 3 attestations). Subscription API keys inside quota are not charged extra (Paid: 20 mainnet attestations per billing period; Pro: 100). Failed prepares do not consume quota or trial. Without a key or over quota, the server returns HTTP 402 with x402 payment requirements (RLUSD first, then XRP). Over-quota subscribers can upgrade or buy a single extra attestation. Retry with PAYMENT-SIGNATURE after paying. One payment authorizes exactly one attestation. Proof takes ~90-180 seconds.",
           security: [{ ApiKeyAuth: [] }, { X402: [] }],
           requestBody: {
             required: true,
@@ -1263,6 +1290,10 @@ function renderDashboard(data) {
   const tier = user.tier || 'free';
   const monthlyLimit = tier === 'free' ? ${ATTESTATION_LIMITS.free} : (tier === 'paid' ? ${ATTESTATION_LIMITS.paid} : ${ATTESTATION_LIMITS.pro});
   const usage = user.usageCount || 0;
+  const trial = user.trial;
+  const trialLimit = trial && trial.limit > 0 ? trial.limit : 0;
+  const trialRemaining = trial ? trial.remaining : 0;
+  const trialUsed = trial ? trial.used : 0;
 
   document.getElementById('loading').style.display = 'none';
   document.getElementById('dashboardContent').style.display = 'block';
@@ -1279,14 +1310,20 @@ function renderDashboard(data) {
       </div>
       <div id="keyNotice" class="msg info" style="display:none"></div>
       <p style="color:#64748b;font-size:0.75rem;margin-top:0.5rem">Use this key in the <code>X-API-Key</code> header to call the API. The full secret is shown once at signup or after you regenerate.</p>
+      \${trialLimit > 0 ? \`<p style="color:#94a3b8;font-size:0.8rem;margin-top:0.75rem">Trial attestations remaining: <strong style="color:#e2e8f0">\${trialRemaining}</strong> of \${trialLimit} (lifetime, per account — regenerating this key does not reset it).</p>\` : ''}
     </div>
 
     <div class="stats">
       <div class="stat-card"><div class="num">\${tier.charAt(0).toUpperCase() + tier.slice(1)}</div><div class="label">Plan</div></div>
-      <div class="stat-card"><div class="num">\${monthlyLimit === 0 ? 'Unlimited lookups' : monthlyLimit}</div><div class="label">Receipts / month</div></div>
+      <div class="stat-card"><div class="num">\${monthlyLimit > 0 ? monthlyLimit : (trialLimit > 0 ? trialRemaining : 'Unlimited lookups')}</div><div class="label">\${monthlyLimit > 0 ? 'Receipts / month' : (trialLimit > 0 ? 'Trial attestations left' : 'Receipts / month')}</div></div>
       <div class="stat-card"><div class="num">\${usage}</div><div class="label">API requests</div></div>
     </div>
-    \${monthlyLimit > 0 ? \`
+    \${trialLimit > 0 ? \`
+      <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:0.85rem 1rem;margin-bottom:1.5rem;font-size:0.8rem;color:#94a3b8">
+        <span>Free trial usage (lifetime)</span>
+        <div class="usage-bar"><div class="fill" style="width:\${Math.min(trialLimit ? (trialUsed / trialLimit) * 100 : 0, 100)}%"></div></div>
+      </div>
+    \` : monthlyLimit > 0 ? \`
       <div style="background:#1e293b;border:1px solid #334155;border-radius:8px;padding:0.85rem 1rem;margin-bottom:1.5rem;font-size:0.8rem;color:#94a3b8">
         <span>Monthly receipt usage</span>
         <div class="usage-bar"><div class="fill" style="width:\${Math.min((usage / (monthlyLimit * 10)) * 100, 100)}%"></div></div>
@@ -1318,8 +1355,12 @@ function renderDashboard(data) {
 
     \${tier === 'free' ? \`
       <div class="upgrade-banner">
-        <h3>Upgrade to create verified receipts</h3>
-        <p>Your free plan includes receipt lookup only. Upgrade to attest payments and generate cryptographic proofs, or pay per attestation with x402.</p>
+        <h3>\${trialLimit > 0 && trialRemaining > 0 ? 'Try attestations on us' : trialLimit > 0 ? 'Upgrade to keep creating verified receipts' : 'Upgrade to create verified receipts'}</h3>
+        <p>\${trialLimit > 0 && trialRemaining > 0
+          ? 'Your free plan includes ' + trialRemaining + ' remaining lifetime trial attestation' + (trialRemaining === 1 ? '' : 's') + '. Upgrade for monthly volume, or pay per attestation with x402.'
+          : trialLimit > 0
+          ? "You've used your " + trialLimit + " lifetime trial attestation" + (trialLimit === 1 ? "" : "s") + ". Upgrade to attest payments, or pay per attestation with x402."
+          : 'Your free plan includes receipt lookup only. Upgrade to attest payments and generate cryptographic proofs, or pay per attestation with x402.'}</p>
         <button onclick="subscribe('paid')" class="btn btn-primary">Paid — \$29/mo</button>
         <button onclick="subscribe('pro')" class="btn btn-outline" style="margin-left:0.5rem">Pro — \$99/mo</button>
         <p style="margin-top:0.75rem"><a href="/docs#x402" style="color:#93c5fd">Pay per attestation with x402 →</a></p>
@@ -1580,7 +1621,8 @@ function wantsPrint(req: Request): boolean {
 async function handleReceipt(req: Request, res: Response, print: boolean) {
   const txHashParam = Array.isArray(req.params.txHash) ? req.params.txHash[0] : req.params.txHash;
   const txHash = txHashParam.replace(/^0x/i, "").toUpperCase();
-  const attestation = await store.getByTxHash(txHash);
+  const stored = await store.getByTxHash(txHash);
+  const attestation = resolvePublicReceiptAttestation(txHash, stored);
   const wl = whiteLabel.get();
 
   const shareUrl = `https://${wl.companyUrl.replace(/^https?:\/\//, "")}/receipt/${txHash}`;
