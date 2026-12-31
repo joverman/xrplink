@@ -35,6 +35,11 @@ export interface StoredUser {
   resetTokenHash?: string;
   /** Unix epoch ms when resetTokenHash expires. */
   resetTokenExpiresAt?: number;
+  /**
+   * Lifetime free-trial attestations consumed on this account.
+   * Independent of API key rotation. Missing on pre-trial records; treated as 0.
+   */
+  trialAttestationsUsed?: number;
 }
 
 interface PersistedData {
@@ -118,6 +123,7 @@ class UserStore {
       createdAt: new Date().toISOString(),
       receiptTxHashes: [],
       sessionVersion: 1,
+      trialAttestationsUsed: 0,
     };
     this.data.users[id] = user;
     this.data.emailIndex[email.toLowerCase()] = id;
@@ -173,6 +179,45 @@ class UserStore {
     delete this.data.users[id];
     delete this.data.emailIndex[user.email.toLowerCase()];
     this.persist();
+  }
+
+  getTrialAttestationsUsed(user: StoredUser): number {
+    const n = user.trialAttestationsUsed;
+    return typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  /**
+   * CAS-reserve one lifetime trial slot for this user account.
+   * Regenerating an API key does not reset the counter.
+   */
+  async reserveTrialAttestation(
+    userId: string,
+    limit: number
+  ): Promise<{ reserved: boolean; used: number }> {
+    return this.withWriteLock(() => {
+      const user = this.data.users[userId];
+      if (!user) return { reserved: false, used: 0 };
+      const current = this.getTrialAttestationsUsed(user);
+      if (limit <= 0 || current >= limit) {
+        return { reserved: false, used: current };
+      }
+      this.data.users[userId] = { ...user, trialAttestationsUsed: current + 1 };
+      this.persist();
+      return { reserved: true, used: current + 1 };
+    });
+  }
+
+  /** Release a trial reservation after a failed preflight/prepare/submit. */
+  async releaseTrialAttestation(userId: string): Promise<void> {
+    return this.withWriteLock(() => {
+      const user = this.data.users[userId];
+      if (!user) return;
+      const current = this.getTrialAttestationsUsed(user);
+      if (current > 0) {
+        this.data.users[userId] = { ...user, trialAttestationsUsed: current - 1 };
+        this.persist();
+      }
+    });
   }
 
   addReceipt(userId: string, txHash: string): void {

@@ -34,18 +34,35 @@ describe("Landing page pricing helpers", () => {
     assert.doesNotMatch(html, /\{\{X402_CAP_USD\}\}/);
   });
 
-  it("keeps Free, Paid, and Pro card copy unchanged", async () => {
+  it("keeps Free, Paid, and Pro card copy and mentions the free trial", async () => {
     const { renderLandingPage } = await import("../src/landing.js");
     const html = renderLandingPage(readFileSync(INDEX_PATH, "utf8"), 2.5, 10);
     assert.match(html, /<h3>Free<\/h3>/);
     assert.match(html, /\$0<span>\/mo<\/span>/);
     assert.match(html, /Explore and test/);
+    assert.match(html, /3 trial attestations \(lifetime\)/);
+    assert.match(html, /Start with a free account and 3 trial attestations/);
     assert.match(html, /<h3>Paid<\/h3>/);
     assert.match(html, /\$29<span>\/mo<\/span>/);
     assert.match(html, /20 verified receipts per month/);
     assert.match(html, /<h3>Pro<\/h3>/);
     assert.match(html, /\$99<span>\/mo<\/span>/);
     assert.match(html, /100 verified receipts per month/);
+  });
+
+  it("omits the free trial bullet when FREE_TRIAL_ATTESTATIONS is 0", async () => {
+    const { renderLandingPage } = await import("../src/landing.js");
+    const html = renderLandingPage(
+      readFileSync(INDEX_PATH, "utf8"),
+      2.5,
+      10,
+      readFileSync(join(ROOT, "public", "pricing-cards.html"), "utf8"),
+      0
+    );
+    assert.doesNotMatch(html, /trial attestation/);
+    assert.match(html, /Start with a free account, upgrade when you need verified receipts/);
+    assert.doesNotMatch(html, /\{\{FREE_TRIAL_BULLET\}\}/);
+    assert.doesNotMatch(html, /\{\{PRICING_SUBTITLE\}\}/);
   });
 
   it("serves the landing page from live X402_FLOOR_USD and X402_CAP_USD", () => {
@@ -83,6 +100,12 @@ describe("Landing page pricing helpers", () => {
     const appSrc = readFileSync(APP_PATH, "utf8");
     assert.match(appSrc, /loadPricingHtml/);
     assert.match(appSrc, /app\.get\(\["\/pricing", "\/pricing\.html"\]/);
+  });
+
+  it("points the homepage demo at the attested mainnet receipt hash", () => {
+    const html = readFileSync(INDEX_PATH, "utf8");
+    assert.match(html, /href="\/receipt\/87AD359A0DB9E27260AAE29766DC858886C54DAC4733D43B1B72CBB90E29B95F"/);
+    assert.match(html, /Live Receipt Demo/);
   });
 
   it("links /icon.png as the favicon on public HTML pages", () => {

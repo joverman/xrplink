@@ -74,6 +74,7 @@ On-chain proof verification is disabled when this is not set. The app works with
 | `X402_QUOTE_TTL_MS` | `120000` | Stored quote lifetime |
 | `ATTESTATION_LIMIT_PAID` | `20` | Paid-tier mainnet attestations per billing period |
 | `ATTESTATION_LIMIT_PRO` | `100` | Pro-tier mainnet attestations per billing period |
+| `FREE_TRIAL_ATTESTATIONS` | `3` | Lifetime trial attestations for free user accounts (per account, not per key). `0` disables. |
 
 ## Stripe Go-Live Checklist
 

@@ -22,9 +22,11 @@ import { preflightXrplPayment, XrplPreflightFail } from "./xrpl-tx.js";
 import {
   checkQuota,
   buildQuotaExceededError,
+  buildTrialExceededError,
   BillingPeriod,
   getFallbackBillingPeriod,
   getBillingPeriodKey,
+  getFreeTrialAttestations,
   QuotaExceededError,
   ATTESTATION_LIMITS,
 } from "./attestation-quota.js";
@@ -366,32 +368,73 @@ export async function attestXrpPayment(opts: {
 
   let reservedKey: string | undefined;
   let reservedPeriod: string | undefined;
+  let reservedTrialUserId: string | undefined;
   const releaseReservation = async () => {
     if (reservedKey && reservedPeriod) {
       await store.releaseAttestationUsage(reservedKey, reservedPeriod);
       reservedKey = undefined;
       reservedPeriod = undefined;
     }
+    if (reservedTrialUserId) {
+      await userStore.releaseTrialAttestation(reservedTrialUserId);
+      reservedTrialUserId = undefined;
+    }
   };
 
   try {
     if (!paymentSignature && apiKey && isMainnet && billingPeriod) {
-      const periodKey = getBillingPeriodKey(billingPeriod);
-      const reservation = await store.reserveAttestationUsage(
-        apiKey.key,
-        periodKey,
-        ATTESTATION_LIMITS[apiKey.tier]
-      );
-      if (!reservation.reserved) {
-        const quotaCheck = checkQuota(apiKey.tier, reservation.used, billingPeriod);
-        const quotaError = buildQuotaExceededError({ ...quotaCheck, allowed: false, remaining: 0 });
-        if (isX402Configured()) {
-          return paymentRequiredResult(cleanHash, quotaError.message, quotaError);
+      if (apiKey.tier === "free") {
+        const trialLimit = getFreeTrialAttestations();
+        const owner = userStore.findByApiKey(apiKey.key);
+        if (trialLimit > 0 && owner) {
+          const reservation = await userStore.reserveTrialAttestation(owner.id, trialLimit);
+          if (!reservation.reserved) {
+            const quotaError = buildTrialExceededError({
+              used: reservation.used,
+              limit: trialLimit,
+            });
+            if (isX402Configured()) {
+              return paymentRequiredResult(cleanHash, quotaError.message, quotaError);
+            }
+            return { kind: "error", httpStatus: 402, body: quotaError };
+          }
+          reservedTrialUserId = owner.id;
+        } else {
+          const periodKey = getBillingPeriodKey(billingPeriod);
+          const reservation = await store.reserveAttestationUsage(
+            apiKey.key,
+            periodKey,
+            ATTESTATION_LIMITS.free
+          );
+          if (!reservation.reserved) {
+            const quotaCheck = checkQuota("free", reservation.used, billingPeriod);
+            const quotaError = buildQuotaExceededError({ ...quotaCheck, allowed: false, remaining: 0 });
+            if (isX402Configured()) {
+              return paymentRequiredResult(cleanHash, quotaError.message, quotaError);
+            }
+            return { kind: "error", httpStatus: 402, body: quotaError };
+          }
+          reservedKey = apiKey.key;
+          reservedPeriod = periodKey;
         }
-        return { kind: "error", httpStatus: 402, body: quotaError };
+      } else {
+        const periodKey = getBillingPeriodKey(billingPeriod);
+        const reservation = await store.reserveAttestationUsage(
+          apiKey.key,
+          periodKey,
+          ATTESTATION_LIMITS[apiKey.tier]
+        );
+        if (!reservation.reserved) {
+          const quotaCheck = checkQuota(apiKey.tier, reservation.used, billingPeriod);
+          const quotaError = buildQuotaExceededError({ ...quotaCheck, allowed: false, remaining: 0 });
+          if (isX402Configured()) {
+            return paymentRequiredResult(cleanHash, quotaError.message, quotaError);
+          }
+          return { kind: "error", httpStatus: 402, body: quotaError };
+        }
+        reservedKey = apiKey.key;
+        reservedPeriod = periodKey;
       }
-      reservedKey = apiKey.key;
-      reservedPeriod = periodKey;
     }
 
     // Skip XRPL preflight when FDC is mocked (unit/integration tests).
