@@ -22,6 +22,7 @@ export const tools: Tool[] = [
       },
       required: ["txHash"],
     },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true, title: "Verify XRP payment" },
   },
   {
     name: "get_attestation_status",
@@ -33,6 +34,7 @@ export const tools: Tool[] = [
       },
       required: ["id"],
     },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Get attestation status" },
   },
   {
     name: "lookup_attestation_by_tx",
@@ -47,11 +49,61 @@ export const tools: Tool[] = [
       },
       required: ["txHash"],
     },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Lookup attestation by tx" },
   },
   {
     name: "get_server_info",
-    description: "Get XRPLink server information, network details, contract addresses, and white-label branding.",
+    description: "Get XRPLink server information, network details, contract addresses, and white-label branding. Does not include wallet balances or tenant data.",
     inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Get server info" },
+  },
+  {
+    name: "create_invoice",
+    description: "Create a non-custodial XRPL invoice in XRP or RLUSD. The payer sends funds directly to the merchant's registered receiving address with the allocated destination tag. XRPLink never holds funds, never builds or signs the payment, and never stores private keys. Returns a hosted payment page URL. Requires X-API-Key. Disabled unless INVOICING_ENABLED=true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        amount: { type: "string", description: "Decimal string, e.g. \"49.00\". At most 6 decimal places. XRP minimum 0.000001." },
+        currency: { type: "string", enum: ["XRP", "RLUSD"], description: "Invoice currency. RLUSD receipts are ledger-verified only; Flare attestation is XRP-only." },
+        receivingAddress: { type: "string", description: "Classic r-address the merchant registered. Optional if exactly one address is registered." },
+        description: { type: "string", description: "Optional invoice description, max 280 characters. Shown on the payment page." },
+        customerRef: { type: "string", description: "Optional merchant reference, max 80 characters." },
+        expiresInHours: { type: "integer", minimum: 1, maximum: 2160, description: "Hours until expiry. Default 168 (7 days), maximum 2160 (90 days)." },
+        metadata: { type: "object", additionalProperties: { type: "string" }, description: "Optional string map, max 10 keys, 200 characters each." },
+        idempotencyKey: { type: "string", description: "If reused with the same body, returns the original invoice. A different body returns a conflict." },
+      },
+      required: ["amount", "currency"],
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Create invoice" },
+  },
+  {
+    name: "get_invoice",
+    description: "Get one invoice this API key's merchant owns, including matched payments. Other merchants' invoices return not found. Non-custodial: funds go to the merchant address, not XRPLink. Requires X-API-Key.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Invoice UUID returned by create_invoice" },
+      },
+      required: ["id"],
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "Get invoice" },
+  },
+  {
+    name: "list_invoices",
+    description: "List invoices for this merchant. Filter by status, currency, customerRef, and created-at range. Non-custodial invoicing: XRPLink never holds funds. Requires X-API-Key.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", description: "Filter: open, partially_paid, paid, overpaid, expired, or void" },
+        currency: { type: "string", enum: ["XRP", "RLUSD"], description: "Filter by invoice currency" },
+        customerRef: { type: "string", description: "Filter by exact customer reference" },
+        from: { type: "string", description: "Inclusive created-at lower bound (ISO date or datetime)" },
+        to: { type: "string", description: "Inclusive created-at upper bound (ISO date or datetime)" },
+        limit: { type: "integer", description: "Page size, max 100, default 20" },
+        cursor: { type: "string", description: "Invoice id to page after, from the previous nextCursor" },
+      },
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false, title: "List invoices" },
   },
 ];
 
@@ -144,6 +196,83 @@ export async function handleLookupByTx(args: Record<string, unknown>) {
   const a = await store.getByTxHash(txHash);
   if (!a) return { isError: true, content: [{ type: "text" as const, text: `No attestation found for txHash: ${txHash}` }] };
   return { content: [{ type: "text" as const, text: JSON.stringify(attestationViewForMcp(a), null, 2) }] };
+}
+
+export async function handleCreateInvoice(args: Record<string, unknown>) {
+  const ctx = getMcpContext();
+  if (!ctx.apiKeyRecord) {
+    return toolError("API key required. Pass an X-API-Key header. Invoice tools never return HTTP 403.");
+  }
+  try {
+    const { isInvoicingEnabled } = await import("../invoice-config.js");
+    if (!isInvoicingEnabled()) {
+      return toolError("Invoicing is disabled. Set INVOICING_ENABLED=true.");
+    }
+    const { createInvoice, ownerFromApiKey } = await import("../invoice-service.js");
+    const result = await createInvoice(ownerFromApiKey(ctx.apiKeyRecord), args, {
+      createdVia: "mcp",
+      idempotencyKey: typeof args.idempotencyKey === "string" ? args.idempotencyKey : undefined,
+    });
+    return toolOk(result.invoice);
+  } catch (err) {
+    if (err && typeof err === "object" && "body" in err) {
+      const body = (err as { body: Record<string, unknown> }).body;
+      return toolError(String(body.message || body.error || "create_invoice failed"));
+    }
+    return toolError(err instanceof Error ? err.message : "create_invoice failed");
+  }
+}
+
+export async function handleGetInvoice(args: Record<string, unknown>) {
+  const ctx = getMcpContext();
+  if (!ctx.apiKeyRecord) {
+    return toolError("API key required. Pass an X-API-Key header. Invoice tools never return HTTP 403.");
+  }
+  try {
+    const { isInvoicingEnabled } = await import("../invoice-config.js");
+    if (!isInvoicingEnabled()) {
+      return toolError("Invoicing is disabled. Set INVOICING_ENABLED=true.");
+    }
+    const { getOwnedInvoice, ownerFromApiKey } = await import("../invoice-service.js");
+    return toolOk(getOwnedInvoice(ownerFromApiKey(ctx.apiKeyRecord), String(args.id || "")));
+  } catch (err) {
+    if (err && typeof err === "object" && "body" in err) {
+      const body = (err as { body: Record<string, unknown> }).body;
+      return toolError(String(body.message || body.error || "get_invoice failed"));
+    }
+    return toolError(err instanceof Error ? err.message : "get_invoice failed");
+  }
+}
+
+export async function handleListInvoices(args: Record<string, unknown>) {
+  const ctx = getMcpContext();
+  if (!ctx.apiKeyRecord) {
+    return toolError("API key required. Pass an X-API-Key header. Invoice tools never return HTTP 403.");
+  }
+  try {
+    const { isInvoicingEnabled } = await import("../invoice-config.js");
+    if (!isInvoicingEnabled()) {
+      return toolError("Invoicing is disabled. Set INVOICING_ENABLED=true.");
+    }
+    const { listOwnedInvoices, ownerFromApiKey } = await import("../invoice-service.js");
+    return toolOk(
+      listOwnedInvoices(ownerFromApiKey(ctx.apiKeyRecord), {
+        status: typeof args.status === "string" ? args.status : undefined,
+        currency: typeof args.currency === "string" ? args.currency : undefined,
+        customerRef: typeof args.customerRef === "string" ? args.customerRef : undefined,
+        from: typeof args.from === "string" ? args.from : undefined,
+        to: typeof args.to === "string" ? args.to : undefined,
+        limit: typeof args.limit === "number" ? args.limit : undefined,
+        cursor: typeof args.cursor === "string" ? args.cursor : undefined,
+      })
+    );
+  } catch (err) {
+    if (err && typeof err === "object" && "body" in err) {
+      const body = (err as { body: Record<string, unknown> }).body;
+      return toolError(String(body.message || body.error || "list_invoices failed"));
+    }
+    return toolError(err instanceof Error ? err.message : "list_invoices failed");
+  }
 }
 
 export async function handleGetServerInfo() {

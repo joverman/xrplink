@@ -17,7 +17,7 @@ const templates: ResourceTemplate[] = [
     name: "Project Overview",
     description: "XRPLink project description, purpose, and version information",
     handler: () =>
-      `# XRPLink — XRP Payment Attestation on Flare FDC\n\nXRPLink wraps Flare's enshrined FDC protocol into a simple API + MCP server, letting developers and AI agents verify XRP payments on Flare without managing attestation rounds, Merkle proofs, or DA Layer interactions.\n\n## Version: 0.3.1 (agent-native)\n## Network: ${config.network}\n## Status: Operational\n\nTo get started, call verify_xrp_payment with an XRP transaction hash.`,
+      `# XRPLink — XRP Payment Attestation on Flare FDC\n\nXRPLink wraps Flare's enshrined FDC protocol into a simple API + MCP server, letting developers and AI agents verify XRP payments on Flare without managing attestation rounds, Merkle proofs, or DA Layer interactions.\n\n## Version: 0.4.0 (agent-native)\n## Network: ${config.network}\n## Status: Operational\n\nTo get started, call verify_xrp_payment with an XRP transaction hash.`,
   },
   {
     uri: "xrplink://docs/config",
@@ -38,7 +38,7 @@ const templates: ResourceTemplate[] = [
     name: "Tool Usage Guide",
     description: "How to use each MCP tool with examples and common workflows",
     handler: () =>
-      `# XRPLink MCP Tools\n\n## verify_xrp_payment\nSubmit an XRP transaction hash for FDC attestation.\n\`\`\`\nInput:  { "txHash": "388076B7245A60A13D6A764C8D0B5919F8A77E04E720C32CA1E30E9B7A291F22" }\nOutput: { "id": "uuid", "txHash": "...", "roundId": 1234, "status": "pending" }\n\`\`\`\nWait ~90s then call get_attestation_status.\n\n## get_attestation_status\nCheck attestation status by UUID.\n\n## lookup_attestation_by_tx\nFind attestation by XRP txHash.\n\n## get_server_info\nGet server, network, and branding info.\n\n## Workflow\n1. Call verify_xrp_payment with txHash\n2. Wait ~90s\n3. Call get_attestation_status with returned ID\n4. "verified" means confirmed on-chain`,
+      `# XRPLink MCP Tools\n\n## verify_xrp_payment\nSubmit an XRP transaction hash for FDC attestation.\n\`\`\`\nInput:  { "txHash": "388076B7245A60A13D6A764C8D0B5919F8A77E04E720C32CA1E30E9B7A291F22" }\nOutput: { "id": "uuid", "txHash": "...", "roundId": 1234, "status": "pending" }\n\`\`\`\nWait ~90s then call get_attestation_status.\n\n## get_attestation_status\nCheck attestation status by UUID.\n\n## lookup_attestation_by_tx\nFind attestation by XRP txHash.\n\n## get_server_info\nGet server, network, and branding info.\n\n## create_invoice\nCreate a non-custodial XRP or RLUSD invoice. The payer sends funds directly to the merchant address with a destination tag. XRPLink never holds funds. Requires an API key.\n\n## get_invoice\nGet one invoice this merchant owns, including matched payments.\n\n## list_invoices\nList this merchant's invoices with optional status and date filters.\n\n## Workflow\n1. Call verify_xrp_payment with txHash\n2. Wait ~90s\n3. Call get_attestation_status with returned ID\n4. "verified" means confirmed on-chain`,
   },
   {
     uri: NETWORK_STATUS_URI,

@@ -28,6 +28,9 @@ import {
   handleGetAttestationStatus,
   handleLookupByTx,
   handleGetServerInfo,
+  handleCreateInvoice,
+  handleGetInvoice,
+  handleListInvoices,
 } from "./tools.js";
 import { getResources, readResource } from "./resources.js";
 import { getPromptDefs, getPromptContent } from "./prompts.js";
@@ -35,7 +38,7 @@ import { runMcpContext, McpRequestContext } from "./context.js";
 import { clientIp } from "../rate-limit.js";
 
 const SERVER_NAME = "xrplink-mcp";
-const SERVER_VERSION = "0.3.1";
+const SERVER_VERSION = "0.4.0";
 
 function toolError(text: string) {
   return { isError: true, content: [{ type: "text" as const, text }] };
@@ -46,6 +49,9 @@ const toolHandlers: Record<string, (args: Record<string, unknown>) => Promise<an
   get_attestation_status: handleGetAttestationStatus,
   lookup_attestation_by_tx: handleLookupByTx,
   get_server_info: handleGetServerInfo,
+  create_invoice: handleCreateInvoice,
+  get_invoice: handleGetInvoice,
+  list_invoices: handleListInvoices,
 };
 
 function createMcpServer(): Server {

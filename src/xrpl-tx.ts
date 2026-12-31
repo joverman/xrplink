@@ -13,11 +13,114 @@ export const RIPPLE_EPOCH = 946684800;
 export const FDC_XRP_PAYMENT_LUT_LIMIT_SECONDS = 0x127500;
 export const FDC_XRP_PAYMENT_LUT_LIMIT_DAYS = FDC_XRP_PAYMENT_LUT_LIMIT_SECONDS / 86400;
 
-const XRP_RPC_ENDPOINTS = [
+export type XrplLedgerNetwork = "mainnet" | "testnet";
+
+const MAINNET_RPC_ENDPOINTS = [
   "https://s1.ripple.com:51234",
   "https://s2.ripple.com:51234",
   "https://xrplcluster.com",
 ];
+
+const TESTNET_RPC_ENDPOINTS = [
+  "https://s.altnet.rippletest.net:51234/",
+  "https://testnet.xrpl-labs.com/",
+];
+
+export function getXrplLedgerNetwork(): XrplLedgerNetwork {
+  const v = (process.env.XRPL_LEDGER_NETWORK || "mainnet").trim().toLowerCase();
+  return v === "testnet" ? "testnet" : "mainnet";
+}
+
+export function getXrplRpcEndpoints(): string[] {
+  const raw = process.env.XRPL_RPC_URLS;
+  if (raw && raw.trim()) {
+    return raw.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+  return getXrplLedgerNetwork() === "testnet" ? [...TESTNET_RPC_ENDPOINTS] : [...MAINNET_RPC_ENDPOINTS];
+}
+
+export function xrplLedgerExplorerTxUrl(txHash: string, network: XrplLedgerNetwork = getXrplLedgerNetwork()): string {
+  const host = network === "mainnet" ? "https://livenet.xrpl.org" : "https://testnet.xrpl.org";
+  return `${host}/transactions/${txHash}`;
+}
+
+type RpcOutcome =
+  | { status: "ok"; result: any }
+  | { status: "rpc_error"; error: string; result?: any }
+  | { status: "unavailable" };
+
+type RpcFn = (method: string, params: unknown) => Promise<RpcOutcome>;
+
+let rpcOverride: RpcFn | null = null;
+
+export function setXrplRpcForTests(fn: RpcFn | null): void {
+  rpcOverride = fn;
+}
+
+async function postXrplJson(endpoint: string, body: unknown): Promise<any> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * JSON-RPC with the same endpoint fallback and 10s timeout as lookupXrplTx.
+ * Used for tx, account_tx, account_info, account_lines, and ledger.
+ */
+export async function xrplRpc(method: string, params: unknown): Promise<RpcOutcome> {
+  if (rpcOverride) return rpcOverride(method, params);
+
+  const endpoints = getXrplRpcEndpoints();
+  let lastError: Error | null = null;
+  let lastRpcError: string | null = null;
+  let lastResult: any;
+  let sawNotFound = false;
+
+  for (const endpoint of endpoints) {
+    try {
+      const payload = { method, params: Array.isArray(params) ? params : [params] };
+      const data: any = await postXrplJson(endpoint, payload);
+      const result = data?.result;
+      const rpcError = result?.error || data?.error;
+      if (rpcError === "txnNotFound" || rpcError === "actNotFound") {
+        sawNotFound = true;
+        lastRpcError = String(rpcError);
+        lastResult = result;
+        continue;
+      }
+      if (result && !result.error && !data?.error) {
+        return { status: "ok", result };
+      }
+      if (rpcError) {
+        lastRpcError = String(rpcError);
+        lastResult = result;
+        continue;
+      }
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      console.warn(`XRPL endpoint ${endpoint} failed:`, lastError.message);
+    }
+  }
+
+  if (sawNotFound || lastRpcError) {
+    return { status: "rpc_error", error: lastRpcError || "error", result: lastResult };
+  }
+  if (lastError) {
+    console.error("All XRPL endpoints failed:", lastError.message);
+    return { status: "unavailable" };
+  }
+  return { status: "unavailable" };
+}
 
 export interface XrplIssuedAmount {
   currency?: string;
@@ -104,49 +207,24 @@ export function xrplAgeSeconds(rippleDate: number, now = nowMs()): number {
 }
 
 /**
- * Look up a transaction on XRPL mainnet (ripple.com + xrplcluster).
+ * Look up a transaction on the configured XRPL network (mainnet by default).
  * Distinguishes "not in ledger" from "every RPC endpoint failed".
  */
 export async function lookupXrplTx(txHash: string): Promise<XrplLookup> {
   if (lookupOverride) return lookupOverride(txHash);
 
-  let lastError: Error | null = null;
-  let sawNotFound = false;
-
-  for (const endpoint of XRP_RPC_ENDPOINTS) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
-
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          method: "tx",
-          params: [{ transaction: txHash, binary: false }],
-        }),
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeout);
-
-      const data: any = await res.json();
-      if (data.result?.Account) return { status: "found", tx: data.result };
-      if (data.result?.error === "txnNotFound") {
-        sawNotFound = true;
-        continue;
-      }
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      console.warn(`XRPL endpoint ${endpoint} failed:`, lastError.message);
-    }
+  const outcome = await xrplRpc("tx", [{ transaction: txHash, binary: false }]);
+  if (outcome.status === "ok" && outcome.result?.Account) {
+    return { status: "found", tx: outcome.result };
   }
-
-  if (sawNotFound) return { status: "not_found" };
-  if (lastError) {
-    console.error("All XRPL endpoints failed:", lastError.message);
-    return { status: "unavailable" };
+  if (outcome.status === "rpc_error" && (outcome.error === "txnNotFound" || outcome.result?.error === "txnNotFound")) {
+    return { status: "not_found" };
   }
+  if (outcome.status === "ok" && outcome.result?.error === "txnNotFound") {
+    return { status: "not_found" };
+  }
+  if (outcome.status === "unavailable") return { status: "unavailable" };
+  if (outcome.status === "rpc_error") return { status: "not_found" };
   return { status: "not_found" };
 }
 

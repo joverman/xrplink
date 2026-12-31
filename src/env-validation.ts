@@ -85,6 +85,13 @@ export function validateEnv(): EnvValidationResult {
         "Set NODE_ENV=staging (or development) to use a testnet, or set FLARE_NETWORK=flare for production."
     );
   }
+  const xrplLedger = (process.env.XRPL_LEDGER_NETWORK || "mainnet").trim().toLowerCase();
+  if (process.env.NODE_ENV === "production" && xrplLedger === "testnet") {
+    errors.push(
+      'XRPL_LEDGER_NETWORK cannot be "testnet" when NODE_ENV=production. ' +
+        "Testnet invoicing uses NODE_ENV=staging or development."
+    );
+  }
   const privateKeyEnv = network === "flare" ? "PRIVATE_KEY_FLARE" : "PRIVATE_KEY_COSTON2";
   const privateKey = process.env[privateKeyEnv] || process.env.PRIVATE_KEY;
   if (!privateKey) {

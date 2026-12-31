@@ -33,6 +33,8 @@ export const LIMITS = {
   contactIp: envInt("RL_CONTACT_IP", isTestEnv() ? 40 : 5),
   contactEmail: envInt("RL_CONTACT_EMAIL", isTestEnv() ? 20 : 3),
   receiptIp: envInt("RL_RECEIPT_IP", isTestEnv() ? 200 : 30),
+  invoiceIp: envInt("RL_INVOICE_IP", isTestEnv() ? 400 : 60),
+  payPageIp: envInt("RL_PAY_PAGE_IP", isTestEnv() ? 400 : 120),
 };
 
 export const WINDOW_MS = {
