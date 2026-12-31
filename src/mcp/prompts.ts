@@ -47,8 +47,11 @@ export function getPromptContent(name: string, args?: Record<string, string>): s
         "2. **get_attestation_status** — Check attestation status by UUID",
         "3. **lookup_attestation_by_tx** — Find attestation by txHash",
         "4. **get_server_info** — Server and network information",
+        "5. **create_invoice** — Non-custodial XRP/RLUSD invoice (payer sends to merchant address)",
+        "6. **get_invoice** — Get one invoice this merchant owns",
+        "7. **list_invoices** — List this merchant's invoices",
         "",
-        "To get started, provide an XRP transaction hash.",
+        "To get started, provide an XRP transaction hash or create an invoice.",
       ].join("\n");
 
     case "verify_flow":

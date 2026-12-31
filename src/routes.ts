@@ -36,8 +36,11 @@ import {
   rateLimit,
   rateLimitIpAndEmail,
 } from "./rate-limit.js";
+import invoiceRoutes from "./invoice-routes.js";
+import { isInvoicingEnabled } from "./invoice-config.js";
 
 const router = Router();
+router.use(invoiceRoutes);
 
 function isHexTxHash(v: string): boolean {
   return /^[0-9A-Fa-f]{64}$/.test(v);
@@ -437,6 +440,7 @@ ${publicNavHtml()}
   <a href="#attestation">Attestation</a>
   <a href="#x402">Pay as you go (x402)</a>
   <a href="#billing">Billing</a>
+  <a href="#invoices">Invoices</a>
   <a href="#mcp">MCP Server</a>
   <a href="#errors">Errors</a>
 </div>
@@ -522,6 +526,19 @@ ${publicNavHtml()}
 { "url": "https://checkout.stripe.com/c/pay/..." }</code></pre>
 <div class="endpoint"><span class="method get">GET</span><span class="path">/billing/portal</span><span class="badge auth" style="margin-left:0.5rem">bearer token</span><div class="desc">Get a link to manage or cancel your subscription.</div></div>
 
+<h2 id="invoices">Invoices (XRPL / RLUSD)</h2>
+<p>Optional, off by default (<code>INVOICING_ENABLED=true</code>). Non-custodial: the payer sends XRP or RLUSD directly to the merchant's classic address with a destination tag. XRPLink never holds funds, never signs payments, and never stores private keys. Amounts must match exactly. A payment after expiry still counts, flagged as late. RLUSD receipts are ledger-verified; Flare attestation is optional and XRP-only. Invoice webhooks are always signed with a per-merchant secret (<code>X-Webhook-Timestamp</code>, <code>X-Webhook-Signature: sha256=&lt;hex&gt;</code> over <code>"&lt;timestamp&gt;.&lt;body&gt;"</code>). Verify with <code>validateWebhookSignature</code>.</p>
+<div class="endpoint"><span class="method post">POST</span><span class="path">/api/v1/invoices/addresses</span><span class="badge api-key" style="margin-left:0.5rem">API key</span><div class="desc">Register a public classic receiving address. Seeds, hex keys, and X-addresses are rejected.</div></div>
+<div class="endpoint"><span class="method post">POST</span><span class="path">/api/v1/invoices</span><span class="badge api-key" style="margin-left:0.5rem">API key</span><div class="desc">Create an invoice. Supports Idempotency-Key. Monthly limits: Free 10, Paid 250, Pro 2,000.</div></div>
+<pre><code>curl -X POST https://xrp-link.com/api/v1/invoices \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: sk_live_..." \\
+  -d '{"currency":"XRP","amount":"12.5","description":"Website design"}'</code></pre>
+<div class="endpoint"><span class="method get">GET</span><span class="path">/api/v1/invoices/:id</span><span class="badge api-key" style="margin-left:0.5rem">API key</span><div class="desc">Get one invoice and its matched payments.</div></div>
+<div class="endpoint"><span class="method get">GET</span><span class="path">/api/v1/invoices/export.csv</span><span class="badge api-key" style="margin-left:0.5rem">API key</span><div class="desc">CSV for a date range (from, to as YYYY-MM-DD).</div></div>
+<div class="endpoint"><span class="method put">PUT</span><span class="path">/api/v1/invoices/webhook</span><span class="badge api-key" style="margin-left:0.5rem">API key</span><div class="desc">Set the invoice webhook URL (Paid/Pro). Returns the signing secret once.</div></div>
+<div class="endpoint"><span class="method get">GET</span><span class="path">/pay/:publicId</span><span class="badge pub" style="margin-left:0.5rem">public</span><div class="desc">Hosted payment page with address, destination tag, amount, QR, and live status.</div></div>
+
 <h2 id="mcp">MCP Server</h2>
 <p>XRPLink exposes an MCP server so AI agents can verify payments directly. Connect via stdio (local) or Streamable HTTP (remote).</p>
 
@@ -534,6 +551,9 @@ ${publicNavHtml()}
 <tr><td><code>get_attestation_status</code></td><td><span class="badge pub">keyless public subset</span></td><td>Check attestation by UUID (full proof only for the owning key)</td></tr>
 <tr><td><code>lookup_attestation_by_tx</code></td><td><span class="badge pub">keyless public subset</span></td><td>Find attestation by txHash (full proof only for the owning key)</td></tr>
 <tr><td><code>get_server_info</code></td><td><span class="badge pub">keyless</span></td><td>Server, network, and contract info (no wallet balance)</td></tr>
+<tr><td><code>create_invoice</code></td><td><span class="badge api-key">API key</span></td><td>Create a non-custodial XRP/RLUSD invoice. Payer sends to the merchant address; XRPLink never holds funds.</td></tr>
+<tr><td><code>get_invoice</code></td><td><span class="badge api-key">API key</span></td><td>Get one invoice this merchant owns</td></tr>
+<tr><td><code>list_invoices</code></td><td><span class="badge api-key">API key</span></td><td>List this merchant's invoices</td></tr>
 </table>
 
 <pre><code># Initialize MCP session and list tools
@@ -582,6 +602,10 @@ npm run start:mcp</code></pre>
 <tr><td><code>AUTH_FAILED</code></td><td>401</td><td>Invalid email/password</td></tr>
 <tr><td><code>MISSING_AUTH</code></td><td>401</td><td>Bearer token missing</td></tr>
 <tr><td><code>INVALID_AUTH</code></td><td>401</td><td>Bearer token invalid or expired</td></tr>
+<tr><td><code>INVOICING_DISABLED</code></td><td>404</td><td>Invoice routes are off (default)</td></tr>
+<tr><td><code>INVOICE_LIMIT_REACHED</code></td><td>402</td><td>Monthly invoice create limit reached</td></tr>
+<tr><td><code>INVALID_ADDRESS</code></td><td>400</td><td>Not a classic XRPL r-address (seeds and keys rejected)</td></tr>
+<tr><td><code>INVOICE_NOT_FOUND</code></td><td>404</td><td>Invoice missing or owned by another merchant</td></tr>
 </table>
 
 </div>
@@ -744,6 +768,13 @@ ${baseUrl}
 - GET /receipt/:txHash - View receipt (HTML or JSON with Accept header)
 - GET /health - Liveness (status ok only)
 
+### Invoicing (API key; requires INVOICING_ENABLED=true)
+- POST /api/v1/invoices/addresses - Register a public classic receiving address
+- POST /api/v1/invoices - Create an XRP or RLUSD invoice (destination tag + /pay page)
+- GET /api/v1/invoices/:id - Get invoice and matched payments
+- GET /api/v1/invoices/export.csv?from=YYYY-MM-DD&to=YYYY-MM-DD - Accountant CSV
+- GET /pay/:publicId - Hosted payment page (public)
+
 ## MCP Server
 
 ${baseUrl}/mcp
@@ -755,6 +786,9 @@ Connect via Streamable HTTP transport (POST for requests, GET for SSE).
 - get_attestation_status(id) - Check status (keyless public subset; owning key gets full proof)
 - lookup_attestation_by_tx(txHash) - Find by txHash (keyless public subset; owning key gets full proof)
 - get_server_info() - Server/network info (keyless; no wallet balance)
+- create_invoice(amount, currency, ...) - Non-custodial XRP/RLUSD invoice. Payer sends to the merchant address with a destination tag. XRPLink never holds funds. Requires API key.
+- get_invoice(id) - Get one invoice this merchant owns (API key)
+- list_invoices(...) - List this merchant's invoices (API key)
 
 ## Tiers & Limits (Mainnet)
 
@@ -790,7 +824,7 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
     openapi: "3.0.3",
     info: {
       title: "XRPLink API",
-      version: "0.3.1",
+      version: "0.4.0",
       description: "Cryptographically verified XRP payment receipts on the Flare Network. XRPLink uses Flare's Data Connector (FDC) protocol to create on-chain proofs of XRP transactions.",
       contact: { url: baseUrl },
     },
@@ -801,6 +835,7 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
       { name: "Auth", description: "Authentication and account management" },
       { name: "Billing", description: "Subscription management" },
       { name: "MCP", description: "Model Context Protocol server" },
+      { name: "Invoices", description: "Non-custodial XRPL/RLUSD invoicing (INVOICING_ENABLED)" },
     ],
     paths: {
       "/api/v1/verify/xrp-payment": {
@@ -941,6 +976,62 @@ router.get("/openapi.json", (_req: Request, res: Response) => {
           responses: { "200": { description: "User info" }, "401": { description: "Not authenticated" } },
         },
       },
+      "/api/v1/invoices": {
+        post: {
+          tags: ["Invoices"],
+          summary: "Create an invoice",
+          description: "Create a non-custodial XRP or RLUSD invoice. The payer sends funds directly to the merchant address with a destination tag. XRPLink never holds funds. Requires INVOICING_ENABLED=true.",
+          security: [{ ApiKeyAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["amount", "currency"],
+                  properties: {
+                    amount: { type: "string", description: "Decimal string, e.g. 49.00" },
+                    currency: { type: "string", enum: ["XRP", "RLUSD"] },
+                    receivingAddress: { type: "string" },
+                    description: { type: "string" },
+                    customerRef: { type: "string" },
+                    expiresInHours: { type: "integer", minimum: 1, maximum: 2160 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "201": { description: "Invoice created" },
+            "200": { description: "Idempotent replay of the original invoice" },
+            "402": { description: "Monthly invoice limit reached" },
+            "404": { description: "Invoicing disabled" },
+          },
+        },
+        get: {
+          tags: ["Invoices"],
+          summary: "List invoices",
+          security: [{ ApiKeyAuth: [] }],
+          responses: { "200": { description: "Invoice list" } },
+        },
+      },
+      "/api/v1/invoices/{id}": {
+        get: {
+          tags: ["Invoices"],
+          summary: "Get an invoice",
+          security: [{ ApiKeyAuth: [] }],
+          parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "Invoice with payments" }, "404": { description: "Not found" } },
+        },
+      },
+      "/pay/{publicId}": {
+        get: {
+          tags: ["Public"],
+          summary: "Hosted invoice payment page",
+          parameters: [{ name: "publicId", in: "path", required: true, schema: { type: "string" } }],
+          responses: { "200": { description: "HTML payment page" } },
+        },
+      },
       "/billing/subscribe": {
         post: {
           tags: ["Billing"],
@@ -1036,7 +1127,7 @@ router.get("/.well-known/mcp.json", (_req: Request, res: Response) => {
     description: "Cryptographically verified XRP payment receipts on the Flare Network",
     url: `${baseUrl}/mcp`,
     transport: "streamable-http",
-    version: "0.3.1",
+    version: "0.4.0",
     capabilities: {
       tools: true,
       resources: true,
@@ -1047,8 +1138,9 @@ router.get("/.well-known/mcp.json", (_req: Request, res: Response) => {
       header: "X-API-Key",
       payment_header: "PAYMENT-SIGNATURE",
       required_for: ["verify_xrp_payment"],
+      required_for_invoice_tools: ["create_invoice", "get_invoice", "list_invoices"],
       optional_for: ["get_attestation_status", "lookup_attestation_by_tx", "get_server_info"],
-      notes: "Discovery (initialize, tools/list) is unauthenticated. Unpaid verify_xrp_payment returns a tool error with x402 requirements, never HTTP 403.",
+      notes: "Discovery (initialize, tools/list) is unauthenticated. Unpaid verify_xrp_payment returns a tool error with x402 requirements, never HTTP 403. Invoice tools without an API key return a tool error (HTTP 200), never HTTP 403. Invoicing is non-custodial: the payer sends XRP or RLUSD directly to the merchant address.",
     },
   });
 });
@@ -1149,6 +1241,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;b
 .msg a{color:inherit;text-decoration:underline}
 .usage-bar{background:#0f172a;border-radius:6px;height:6px;overflow:hidden;margin-top:0.5rem}
 .usage-bar .fill{background:#818cf8;height:100%;border-radius:6px;transition:width 0.3s}
+.inv-form{display:flex;flex-wrap:wrap;gap:0.5rem;margin:0.75rem 0}
+.inv-form input,.inv-form select{flex:1;min-width:8rem;padding:0.55rem 0.7rem;border:1px solid #334155;border-radius:6px;background:#0f172a;color:#e2e8f0;font-size:0.85rem}
+.inv-form button{padding:0.55rem 0.9rem;background:#818cf8;color:#0f172a;border:none;border-radius:6px;font-weight:600;cursor:pointer}
+.status.open,.status.partially_paid{background:#1e3a5f;color:#93c5fd}
+.status.paid{background:#065f46;color:#6ee7b7}
+.status.overpaid{background:#5b3a1e;color:#fcd34d}
+.status.expired,.status.void{background:#7f1d1d;color:#fca5a5}
 </style></head>
 <body>
 <div class="wrap">
@@ -1163,6 +1262,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;b
   </div>
 </div>
 <script src="/session-nav.js" defer></script>
+<script>const INVOICING_ENABLED = ${isInvoicingEnabled() ? "true" : "false"};</script>
+${isInvoicingEnabled() ? '<script src="/invoices-dashboard.js"></script>' : ""}
 
 <div id="loading" style="text-align:center;padding:3rem;color:#64748b">Loading...</div>
 
@@ -1308,6 +1409,8 @@ function renderDashboard(data) {
       <div class="msg info" id="lookupMsg" style="display:none">Enter a txHash to attest a payment. This uses your session — you do not paste your API key.</div>
     </div>
 
+    \${INVOICING_ENABLED ? '<div id="invoicesSection" class="api-card"><h2>Invoices</h2><p class="empty">Loading invoices…</p></div>' : ''}
+
     <h2 style="font-size:0.85rem;text-transform:uppercase;letter-spacing:0.05em;color:#94a3b8;margin-bottom:0.75rem">Your Receipts</h2>
     <table class="receipts-table" id="receiptTable">
       <thead><tr><th>TX Hash</th><th>Status</th><th>Date</th><th></th></tr></thead>
@@ -1351,6 +1454,7 @@ function renderDashboard(data) {
   }
 
   loadReceipts();
+  if (INVOICING_ENABLED && typeof initInvoicesDashboard === 'function') initInvoicesDashboard();
 }
 
 async function loadReceipts() {

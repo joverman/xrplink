@@ -110,7 +110,7 @@ describe("Landing page pricing helpers", () => {
         sizes: ["256x256"],
       },
     ]);
-    assert.equal(spec.version, "0.3.1");
+    assert.equal(spec.version, "0.4.0");
   });
 });
 

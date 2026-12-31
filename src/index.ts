@@ -22,6 +22,11 @@ if (startApi) {
   });
   // Initialize Stripe products (fire and forget)
   import("./billing.js").then((m) => m.initProducts()).catch(() => {});
+  import("./invoice-config.js").then(({ isInvoicingEnabled }) => {
+    if (!isInvoicingEnabled()) return;
+    import("./invoice-store.js").then((m) => m.initInvoicingStorage());
+    import("./invoice-watcher.js").then((m) => m.startInvoiceWatcher());
+  });
 }
 
 // Graceful shutdown

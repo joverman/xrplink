@@ -156,6 +156,86 @@ const catalog: Record<string, ErrorEntry> = {
     suggestedAction: "Retry the request. If the problem persists, contact support.",
     docsUrl: "",
   },
+  INVOICING_DISABLED: {
+    message: "Invoicing is not enabled on this server",
+    suggestedAction: "Set INVOICING_ENABLED=true to turn on XRPL/RLUSD invoicing. Existing attestation APIs are unchanged.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  INVOICE_LIMIT_REACHED: {
+    message: "Monthly invoice limit reached for this plan",
+    suggestedAction: "Wait until the UTC calendar month resets, or upgrade to Paid ($29/mo, 250 invoices) or Pro ($99/mo, 2,000 invoices).",
+    docsUrl: "xrplink://docs/tools",
+  },
+  INVALID_ADDRESS: {
+    message: "Receiving address must be a classic XRPL r-address with a valid checksum",
+    suggestedAction: "Use a public classic address (starts with r). Seeds (s...), hex keys, and X-addresses are rejected. XRPLink never stores private keys.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  ADDRESS_NOT_FOUND: {
+    message: "That receiving address is not registered on this account",
+    suggestedAction: "Add the address with POST /api/v1/invoices/addresses first.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  ADDRESS_NOT_ACTIVATED: {
+    message: "That XRPL account is not activated on the invoice network",
+    suggestedAction: "Fund the account with the network reserve so account_info succeeds, then retry.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  RLUSD_TRUSTLINE_MISSING: {
+    message: "The receiving account has no RLUSD trust line to the configured issuer",
+    suggestedAction: "Create an RLUSD trust line from the receiving wallet, then re-add the address.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  INVALID_AMOUNT: {
+    message: "Amount must be a positive decimal string with at most 6 decimal places",
+    suggestedAction: "Send amount as a string such as \"49.00\". XRP minimum is 0.000001. Do not use floats.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  INVALID_CURRENCY: {
+    message: "Currency must be XRP or RLUSD",
+    suggestedAction: "Create the invoice in XRP or RLUSD. Other issued currencies are not supported.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  INVALID_EXPIRY: {
+    message: "Invoice expiry is out of range",
+    suggestedAction: "Use expiresInHours between 1 and 2160 (90 days). Default is 168 (7 days).",
+    docsUrl: "xrplink://docs/tools",
+  },
+  INVOICE_NOT_FOUND: {
+    message: "Invoice not found",
+    suggestedAction: "Check the invoice id. Other merchants' invoices are not visible.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  INVOICE_NOT_VOIDABLE: {
+    message: "This invoice cannot be voided",
+    suggestedAction: "Only open or partially paid invoices can be voided.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  PAYMENT_NOT_FOUND: {
+    message: "Payment not found",
+    suggestedAction: "Confirm the transaction hash was seen on a watched receiving address.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  PAYMENT_ALREADY_MATCHED: {
+    message: "That payment is already matched to an invoice",
+    suggestedAction: "Choose an unmatched payment, or inspect the existing invoice.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  ATTESTATION_NOT_SUPPORTED_FOR_RLUSD: {
+    message: "Flare attestation is only available for native XRP invoice payments",
+    suggestedAction: "RLUSD receipts are ledger-verified only. Attest a matched XRP payment instead.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  IDEMPOTENCY_CONFLICT: {
+    message: "This Idempotency-Key was already used with a different request body",
+    suggestedAction: "Reuse the same body to fetch the original invoice, or use a new Idempotency-Key.",
+    docsUrl: "xrplink://docs/tools",
+  },
+  TAG_SPACE_EXHAUSTED: {
+    message: "Could not allocate a unique destination tag",
+    suggestedAction: "Retry. Tags stay reserved for 30 days after an invoice closes.",
+    docsUrl: "xrplink://docs/tools",
+  },
 };
 
 export function formatError(code: string, ctx?: Record<string, string>, fallbackMessage?: string): AgentError {
